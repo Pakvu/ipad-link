@@ -122,6 +122,16 @@ MODS = {0xA2: 0x01, 0xA0: 0x02, 0xA4: 0x04, 0x5B: 0x08,
 
 # 화면 끝 전환 (iPad는 커서 위치를 알려주지 않아 마우스 이동량으로 추정한다)
 PAD_SPAN = 1400   # iPad 화면 가로를 건너는 데 해당하는 이동량
+PAD_SPAN_V = 1050  # 세로
+# 배치 그림의 크기 (화면의 그림과 같은 비율이어야 한다)
+PC_W, PC_H, PAD_W, PAD_H = 150, 84, 64, 48
+DIRS = {"right": (1, 0), "left": (-1, 0), "bottom": (0, 1), "top": (0, -1)}
+
+
+def pad_range(side, offset):
+    """PC 화면 가장자리 중 iPad와 맞닿은 구간 (0~1)"""
+    span = PAD_H / PC_H if side in ("left", "right") else PAD_W / PC_W
+    return offset - span / 2, offset + span / 2
 PAD_PUSH = 80     # PC 쪽 끝에서 이만큼 더 밀면 PC로 복귀
 PC_REARM = 150    # PC로 돌아온 뒤 가장자리에서 이만큼 떨어져야 다시 넘어간다
 
@@ -188,6 +198,11 @@ class Bridge:
         self.keyboard(self.mods, [])
 
     # --- 화면 전환 ---
+    @staticmethod
+    def screen_box():
+        """모든 모니터를 합친 화면의 왼쪽, 위, 너비, 높이"""
+        return tuple(user32.GetSystemMetrics(n) for n in (76, 77, 78, 79))
+
     def enter(self, back):
         self.remote = True
         w, h = user32.GetSystemMetrics(0), user32.GetSystemMetrics(1)
@@ -197,9 +212,9 @@ class Bridge:
         self.armed = False
         self.depth = 0
         if self.cfg["edge"]:  # iPad 커서를 PC 쪽 끝에 맞춰 위치 추정의 기준으로 삼는다
-            away = -4000 if self.cfg["side"] == "right" else 4000
+            ux, uy = DIRS.get(self.cfg.get("side"), (1, 0))
             with self.lock:
-                self.queue.append(["s", self.buttons, away, 0, 0])
+                self.queue.append(["s", self.buttons, -ux * 4000, -uy * 4000, 0])
         LOG("iPad 조작 중")
 
     def leave(self):
@@ -272,28 +287,39 @@ class Bridge:
                 return True
         if not self.remote:
             if msg == 0x200 and self.cfg["edge"]:
-                left = user32.GetSystemMetrics(76)
-                width = user32.GetSystemMetrics(78)
-                right = self.cfg["side"] == "right"
-                distance = left + width - 1 - x if right else x - left
+                side = self.cfg.get("side", "right")
+                ux, uy = DIRS.get(side, (1, 0))
+                left, top, width, height = self.screen_box()
+                if ux:
+                    distance = left + width - 1 - x if ux > 0 else x - left
+                    along = (y - top) / max(1, height - 1)
+                else:
+                    distance = top + height - 1 - y if uy > 0 else y - top
+                    along = (x - left) / max(1, width - 1)
                 if distance >= PC_REARM:
                     self.armed = True
                 elif (distance <= 0 and self.armed and self.ready
                         and not user32.GetAsyncKeyState(1) & 0x8000):
-                    self.enter((x - 40 if right else x + 40, y))
-                    return True
+                    low, high = pad_range(side, self.cfg.get("offset", 0.5))
+                    if low <= along <= high:  # iPad와 맞닿은 구간에서만 넘어간다
+                        self.enter((x - ux * 40, y - uy * 40))
+                        return True
             return False
         if msg == 0x200:
             dx, dy = x - self.center[0], y - self.center[1]
             if self.cfg["edge"]:
-                right = self.cfg["side"] == "right"
-                self.depth = min(PAD_SPAN, self.depth + (dx if right else -dx))
+                ux, uy = DIRS.get(self.cfg.get("side"), (1, 0))
+                limit = PAD_SPAN if ux else PAD_SPAN_V
+                self.depth = min(limit, self.depth + dx * ux + dy * uy)
                 if self.depth < -PAD_PUSH:
                     if not self.buttons:  # 끌기 중에는 넘어가지 않는다
-                        left = user32.GetSystemMetrics(76)
-                        width = user32.GetSystemMetrics(78)
-                        edge_x = left + width - 41 if right else left + 40
-                        self.back = (edge_x, self.back[1])
+                        left, top, width, height = self.screen_box()
+                        bx, by = self.back
+                        if ux:
+                            bx = left + width - 41 if ux > 0 else left + 40
+                        else:
+                            by = top + height - 41 if uy > 0 else top + 40
+                        self.back = (bx, by)
                         self.leave()
                         return True
                     self.depth = -PAD_PUSH

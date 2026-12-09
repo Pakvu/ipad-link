@@ -17,7 +17,7 @@ sys.path.insert(0, HERE)
 HOME = os.path.expanduser("~")
 CONFIG = os.path.join(HOME, "ipadlink.json")
 OLD_CONFIG = os.path.join(HOME, "ipad_control.json")
-DEFAULT = {"side": "right", "edge": True, "toggle": ["key", 0x77],
+DEFAULT = {"side": "right", "offset": 0.5, "edge": True, "toggle": ["key", 0x77],
            "han": [0x15, 0xA5], "on_start": True}
 STARTUP = os.path.join(os.environ.get("APPDATA", HOME),
                        r"Microsoft\Windows\Start Menu\Programs\Startup")
@@ -175,7 +175,7 @@ class App:
             json.dump(self.cfg, f)
 
     # ---------- 화면 ----------
-    W, H = 400, 700
+    W, H = 400, 760
 
     def build(self):
         root = self.root
@@ -194,7 +194,10 @@ class App:
         self.drawn = None
         self.hover = None
         self.edge = tk.BooleanVar(value=self.cfg["edge"])
-        self.side = tk.StringVar(value=self.cfg["side"])
+        self.dragging = False
+        c = self.canvas
+        c.bind("<B1-Motion>", self.drag_pad)
+        c.bind("<ButtonRelease-1>", self.drop_pad)
         self.on_start = tk.BooleanVar(value=self.cfg["on_start"])
         self.autostart = tk.BooleanVar(value=os.path.exists(self.autostart_path))
         dark_title_bar(root)
@@ -259,42 +262,56 @@ class App:
         self.box(296, 29, 304, 37, 4, color)
         self.text(338, 33, label, 9, color, True, "center")
 
-        # PC <-> iPad 그림
-        self.box(16, 62, 384, 216, CARD_R, CARD)
+        # PC와 iPad의 배치 (iPad를 끌어서 위치를 바꾼다)
+        import engine
+        self.box(16, 62, 384, 312, CARD_R, CARD)
         pc_on = ready and not remote
         pad_on = ready and remote
-        pc = ACCENT if pc_on else LINE
-        pad = ACCENT if pad_on else LINE
-        self.box(46, 90, 146, 156, 8, SCREEN_ON if pc_on else BG, pc, 2)
-        self.box(90, 156, 102, 166, 1, pc)
-        self.box(74, 165, 118, 170, 2, pc)
-        self.box(266, 84, 342, 172, 10, SCREEN_ON if pad_on else BG, pad, 2)
-        self.box(292, 163, 316, 166, 1, pad)
-        self.text(96, 123, "PC", 13, TEXT if pc_on else MUTED, True, "center")
-        self.text(304, 123, "iPad", 13, TEXT if pad_on else MUTED, True, "center")
-        for i in range(5):
-            x = (178 + i * 11) * self.k
-            c.create_oval(x, 125 * self.k, x + 4 * self.k, 129 * self.k,
-                          fill=ACCENT if ready else LINE, outline="")
+        x1, y1 = 125, 145
+        x2, y2 = x1 + engine.PC_W, y1 + engine.PC_H
+        self.box(x1, y1, x2, y2, 10, SCREEN_ON if pc_on else BG,
+                 ACCENT if pc_on else LINE, 2)
+        self.text((x1 + x2) / 2, (y1 + y2) / 2, "PC", 13, TEXT if pc_on else MUTED,
+                  True, "center")
+        side, offset = self.cfg["side"], self.cfg["offset"]
+        gap = 8
+        if side in ("left", "right"):
+            py = y1 + offset * engine.PC_H - engine.PAD_H / 2
+            px = x2 + gap if side == "right" else x1 - gap - engine.PAD_W
+        else:
+            px = x1 + offset * engine.PC_W - engine.PAD_W / 2
+            py = y2 + gap if side == "bottom" else y1 - gap - engine.PAD_H
+        live = self.edge.get()
+        outline = ACCENT if pad_on else (LINE if live else CARD2)
+        self.box(px, py, px + engine.PAD_W, py + engine.PAD_H, 9,
+                 SCREEN_ON if pad_on else BG, outline, 2, "pad")
+        self.text(px + engine.PAD_W / 2, py + engine.PAD_H / 2, "iPad", 11,
+                  TEXT if pad_on else MUTED, True, "center", "pad")
+        c.tag_bind("pad", "<Button-1>", lambda e: setattr(self, "dragging", True))
+        c.tag_bind("pad", "<Enter>", lambda e: c.configure(cursor="fleur"))
+        c.tag_bind("pad", "<Leave>", lambda e: c.configure(
+            cursor="fleur" if self.dragging else ""))
+        self.text(200, 78, "iPad를 끌어서 놓고 싶은 위치로 옮기세요", 8, MUTED,
+                  anchor="center")
         if ready:
-            self.box(176, 140, 228, 166, 13, BG)
-            self.text(202, 153, "ENG" if english else "한글", 9, TEXT, True, "center")
+            self.box(30, 70, 84, 96, 13, BG)
+            self.text(57, 83, "ENG" if english else "한글", 9, TEXT, True, "center")
         message = ("블루투스를 시작하지 못했어요" if failed else
                    "아래 버튼으로 연동을 켜세요" if not enabled else
                    "iPad의 Bluetooth에서 이 PC를 선택하세요" if not ready else
                    f"지금 {'iPad' if remote else 'PC'}를 조작하고 있어요")
-        self.text(200, 197, message, 9, MUTED, anchor="center")
+        self.text(200, 298, message, 9, MUTED, anchor="center")
 
         # 켜기 / 끄기
-        self.box(16, 228, 384, 276, 24, CARD2 if enabled else ACCENT, tags="power")
-        self.text(200, 252, "연동 끄기" if enabled else "연동 켜기", 12,
+        self.box(16, 324, 384, 372, 24, CARD2 if enabled else ACCENT, tags="power")
+        self.text(200, 348, "연동 끄기" if enabled else "연동 켜기", 12,
                   TEXT if enabled else "white", True, "center", "power")
         self.clickable("power", self.toggle_power)
 
         # 버튼 설정
-        self.box(16, 288, 384, 400, CARD_R, CARD)
-        rows = (("toggle", "PC ↔ iPad 전환", button_name(toggle), 316),
-                ("han", "한/영 전환", " / ".join(key_name(v) for v in han), 368))
+        self.box(16, 384, 384, 496, CARD_R, CARD)
+        rows = (("toggle", "PC ↔ iPad 전환", button_name(toggle), 412),
+                ("han", "한/영 전환", " / ".join(key_name(v) for v in han), 464))
         for target, title, value, y in rows:
             waiting = learning == target
             tag = "learn_" + target
@@ -303,29 +320,16 @@ class App:
             self.text(277, y, "누르세요… (Esc 취소)" if waiting else value + "  ✎",
                       9, "white" if waiting else TEXT, True, "center", tag)
             self.clickable(tag, lambda t=target: self.start_learning(t))
-        c.create_line(34 * self.k, 342 * self.k, 366 * self.k, 342 * self.k, fill=LINE)
+        c.create_line(34 * self.k, 438 * self.k, 366 * self.k, 438 * self.k, fill=LINE)
 
         # 옵션
-        self.box(16, 412, 384, 584, CARD_R, CARD)
-        self.text(34, 440, "화면 끝으로 넘어가기", 10)
-        self.switch(320, 426, self.edge, self.options, "sw_edge")
-        self.text(34, 478, "iPad 위치", 10, TEXT if self.edge.get() else MUTED)
-        self.box(220, 463, 366, 493, 15, BG)
-        for value, title, x in (("left", "왼쪽", 223), ("right", "오른쪽", 293)):
-            tag = "side_" + value
-            chosen = self.side.get() == value
-            self.box(x, 466, x + 70, 490, 12, CARD2 if chosen else BG, tags=tag)
-            self.text(x + 35, 478, title, 9, TEXT if chosen else MUTED, chosen, "center", tag)
-
-            def pick(v=value):
-                self.side.set(v)
-                self.options()
-                self.drawn = None
-            self.clickable(tag, pick)
-        self.text(34, 520, "열면 바로 연동 켜기", 10)
-        self.switch(320, 506, self.on_start, self.options, "sw_start")
-        self.text(34, 558, "Windows 시작 시 자동 실행", 10)
-        self.switch(320, 544, self.autostart, self.set_autostart, "sw_auto")
+        self.box(16, 508, 384, 642, CARD_R, CARD)
+        self.text(34, 536, "화면 끝으로 넘어가기", 10)
+        self.switch(320, 522, self.edge, self.options, "sw_edge")
+        self.text(34, 574, "열면 바로 연동 켜기", 10)
+        self.switch(320, 560, self.on_start, self.options, "sw_start")
+        self.text(34, 612, "Windows 시작 시 자동 실행", 10)
+        self.switch(320, 598, self.autostart, self.set_autostart, "sw_auto")
 
         buttons = [("icon", "바탕화면 아이콘 만들기", self.desktop_icon)]
         if self.cfg.get("hub"):
@@ -333,15 +337,15 @@ class App:
         wide = 180 if len(buttons) == 2 else 368
         for i, (tag, title, command) in enumerate(buttons):
             x = 16 + i * 188
-            self.box(x, 596, x + wide, 634, 19, CARD, LINE, 1, tag)
-            self.text(x + wide / 2, 615, title, 9, anchor="center", tags=tag)
+            self.box(x, 654, x + wide, 692, 19, CARD, LINE, 1, tag)
+            self.text(x + wide / 2, 673, title, 9, anchor="center", tags=tag)
             self.clickable(tag, command)
 
         last = self.history[-1] if self.history else ""
-        self.canvas.create_text(200 * self.k, 655 * self.k, text=last, fill=TEXT,
+        self.canvas.create_text(200 * self.k, 713 * self.k, text=last, fill=TEXT,
                                 font=("Malgun Gothic", -round(11 * self.k)),
                                 width=360 * self.k, justify="center")
-        self.text(200, 684, "비상 복귀 Ctrl+Alt+←  ·  최소화해도 계속 작동", 8, MUTED,
+        self.text(200, 742, "비상 복귀 Ctrl+Alt+←  ·  최소화해도 계속 작동", 8, MUTED,
                   anchor="center")
 
     def toggle_power(self):
@@ -353,9 +357,34 @@ class App:
         self.messages.put(f"{what}를 한 번 누르세요 (취소: Esc)")
 
     def options(self):
-        self.cfg.update(edge=self.edge.get(), side=self.side.get(),
-                        on_start=self.on_start.get())
+        self.cfg.update(edge=self.edge.get(), on_start=self.on_start.get())
         self.save()
+
+    def drag_pad(self, event):
+        """iPad를 끌면 가장 가까운 변에 붙고, 그 변 위의 위치를 정한다"""
+        if not self.dragging:
+            return
+        import engine
+        mx, my = event.x / self.k, event.y / self.k
+        cx, cy = 125 + engine.PC_W / 2, 145 + engine.PC_H / 2
+        dx, dy = (mx - cx) / (engine.PC_W / 2), (my - cy) / (engine.PC_H / 2)
+        if abs(dx) >= abs(dy):
+            side = "right" if dx > 0 else "left"
+            offset = (my - (cy - engine.PC_H / 2)) / engine.PC_H
+        else:
+            side = "bottom" if dy > 0 else "top"
+            offset = (mx - (cx - engine.PC_W / 2)) / engine.PC_W
+        offset = round(min(1.0, max(0.0, offset)), 2)
+        if (side, offset) != (self.cfg["side"], self.cfg["offset"]):
+            self.cfg.update(side=side, offset=offset)
+            self.drawn = None
+            self.refresh(again=False)
+
+    def drop_pad(self, event):
+        if self.dragging:
+            self.dragging = False
+            self.canvas.configure(cursor="")
+            self.save()
 
     def set_autostart(self):
         try:
@@ -390,17 +419,19 @@ class App:
                 self.messages.put("Hub를 열 수 없어요. Tailscale이 켜져 있는지 확인하세요")
         threading.Thread(target=work, daemon=True).start()
 
-    def refresh(self):
+    def refresh(self, again=True):
         while not self.messages.empty():
             self.history = (self.history + [self.messages.get()])[-5:]
         br = self.bridge
         state = (br.enabled, br.ready, br.remote, br.english, self.failed, br.learning,
                  tuple(self.cfg["toggle"]), tuple(self.cfg["han"]),
-                 self.history[-1] if self.history else "", self.autostart.get())
+                 self.history[-1] if self.history else "", self.autostart.get(),
+                 self.cfg["side"], self.cfg["offset"], self.edge.get())
         if state != self.drawn:  # 바뀐 것이 있을 때만 다시 그림
             self.drawn = state
             self.draw(state)
-        self.root.after(150, self.refresh)
+        if again:
+            self.root.after(150, self.refresh)
 
     def close(self):
         self.bridge.enabled = False
